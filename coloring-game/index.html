@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>小画家 · 涂颜色</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+html,body{margin:0;height:100%;overflow:hidden;background:#fff1c9;font-family:system-ui,-apple-system,sans-serif;touch-action:none;overscroll-behavior:none}
+:root{--sw:min(9vmin,84px)}
+#app{position:fixed;inset:0;display:grid;grid-template-columns:auto 1fr auto;grid-template-rows:100%;
+  grid-template-areas:"pal stagebox tools";gap:2vmin;align-items:stretch;
+  padding:max(2vmin,env(safe-area-inset-top)) max(2vmin,env(safe-area-inset-right)) max(2vmin,env(safe-area-inset-bottom)) max(2vmin,env(safe-area-inset-left))}
+#pal,#tools{align-self:center;display:grid;grid-template-columns:repeat(2,var(--sw));gap:calc(var(--sw)*.18)}
+#pal{grid-area:pal}#tools{grid-area:tools}
+#stagebox{grid-area:stagebox;position:relative;min-width:0;min-height:0;display:grid;place-items:center}
+#stage{position:relative;background:#fff;border-radius:28px;overflow:hidden;box-shadow:0 .8vmin 0 #e8c76a,0 2vmin 4vmin rgba(0,0,0,.18);touch-action:none}
+#stage canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+#line{pointer-events:none}
+button{font:inherit;border:0;padding:0;cursor:pointer;touch-action:manipulation}
+.sw{width:var(--sw);height:var(--sw);border-radius:50%;border:calc(var(--sw)*.07) solid #fff;box-shadow:0 .5vmin 0 rgba(0,0,0,.2);transition:transform .12s}
+.sw.on{transform:scale(1.22);border-color:#3b2f2f}
+.tb{width:var(--sw);height:var(--sw);border-radius:22%;background:#fff;box-shadow:0 .5vmin 0 rgba(0,0,0,.2);font-size:calc(var(--sw)*.55);display:grid;place-items:center;position:relative;overflow:hidden;transition:transform .12s}
+.tb:active{transform:scale(.92)}
+.tb.on{background:#ffe27a;outline:calc(var(--sw)*.06) solid #3b2f2f}
+.tb i{display:block;background:#3b2f2f;border-radius:50%}
+#clear::after{content:"";position:absolute;left:0;right:0;bottom:0;height:0;background:rgba(255,80,80,.55)}
+#clear.holding::after{height:100%;transition:height .9s linear}
+.sp{position:fixed;font-size:30px;pointer-events:none;z-index:50;animation:pop .75s ease-out forwards}
+@keyframes pop{from{opacity:1;transform:translate(-50%,-50%) scale(.5)}to{opacity:0;transform:translate(calc(-50% + var(--dx)),calc(-50% + var(--dy))) scale(1.5)}}
+#picker{position:fixed;inset:0;z-index:40;background:rgba(255,241,201,.97);display:none;padding:4vmin;align-content:center;justify-content:center;gap:3vmin;
+  grid-template-columns:repeat(3,minmax(0,min(30vw,40vh*1.33)))}
+#picker.show{display:grid}
+#picker button{background:#fff;border-radius:20px;box-shadow:0 .8vmin 0 rgba(0,0,0,.2);padding:1.2vmin;aspect-ratio:4/3}
+#picker button canvas{width:100%;height:100%;display:block;border-radius:12px}
+#picker button:active{transform:scale(.95)}
+#closep{z-index:45;position:fixed;top:max(2vmin,env(safe-area-inset-top));right:max(2vmin,env(safe-area-inset-right));width:var(--sw);height:var(--sw);border-radius:50%;background:#ff6b6b;color:#fff;font-size:calc(var(--sw)*.55);box-shadow:0 .5vmin 0 rgba(0,0,0,.2)}
+@media (orientation:portrait){
+  :root{--sw:min(12.5vw,84px)}
+  #app{grid-template-columns:100%;grid-template-rows:auto minmax(0,1fr) auto;grid-template-areas:"tools" "stagebox" "pal"}
+  #pal,#tools{grid-template-columns:repeat(6,var(--sw));justify-content:center}
+  #tools{grid-template-columns:repeat(8,var(--sw));gap:calc(var(--sw)*.1)}
+  #picker{grid-template-columns:repeat(2,minmax(0,40vw))}
+}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="pal"></div>
+  <div id="stagebox"><div id="stage">
+    <canvas id="color"></canvas><canvas id="line"></canvas>
+  </div></div>
+  <div id="tools"></div>
+</div>
+<div id="picker"></div>
+<button id="closep" hidden>✖</button>
+
+<script>
+"use strict";
+const W = 1600, H = 1200;
+const $ = s => document.querySelector(s);
+const colorC = $('#color'), lineC = $('#line'), stage = $('#stage');
+colorC.width = lineC.width = W; colorC.height = lineC.height = H;
+const cctx = colorC.getContext('2d');
+const lctx = lineC.getContext('2d', { willReadFrequently: true });
+
+/* ---------- 图片（线稿）---------- */
+const P = f => { const p = new Path2D(); f(p); return p; };
+const poly = pts => ({ path: P(p => { p.moveTo(...pts[0]); pts.slice(1).forEach(q => p.lineTo(...q)); p.closePath(); }) });
+const circ = (x, y, r) => ({ path: P(p => { p.moveTo(x + r, y); p.arc(x, y, r, 0, Math.PI * 2); }) });
+const ell = (x, y, rx, ry, rot = 0) => ({ path: P(p => { p.moveTo(x + rx * Math.cos(rot), y + rx * Math.sin(rot)); p.ellipse(x, y, rx, ry, rot, 0, Math.PI * 2); }) });
+const rr = (x, y, w, h, r = 0) => ({ path: P(p => { p.moveTo(x + r, y); p.arcTo(x + w, y, x + w, y + h, r); p.arcTo(x + w, y + h, x, y + h, r); p.arcTo(x, y + h, x, y, r); p.arcTo(x, y, x + w, y, r); p.closePath(); }) });
+const line = (...c) => ({ open: true, path: P(p => { p.moveTo(c[0], c[1]); for (let i = 2; i < c.length; i += 2) p.lineTo(c[i], c[i + 1]); }) });
+const curve = (x1, y1, cx, cy, x2, y2) => ({ open: true, path: P(p => { p.moveTo(x1, y1); p.quadraticCurveTo(cx, cy, x2, y2); }) });
+const star = (cx, cy, R, r) => poly(Array.from({ length: 10 }, (_, k) => { const a = -Math.PI / 2 + k * Math.PI / 5, d = k % 2 ? r : R; return [cx + d * Math.cos(a), cy + d * Math.sin(a)]; }));
+const cloud = (dx, dy) => ({ path: P(p => { const q = (a, b, c, d) => p.quadraticCurveTo(a + dx, b + dy, c + dx, d + dy);
+  p.moveTo(270 + dx, 270 + dy); q(190, 270, 215, 205); q(235, 150, 300, 170); q(330, 90, 410, 110); q(480, 125, 480, 180); q(560, 180, 550, 230); q(545, 270, 480, 270); p.closePath(); }) });
+const sun = (x, y, r) => [circ(x, y, r), ...Array.from({ length: 8 }, (_, k) => { const a = k * Math.PI / 4; return line(x + Math.cos(a) * (r + 35), y + Math.sin(a) * (r + 35), x + Math.cos(a) * (r + 90), y + Math.sin(a) * (r + 90)); })];
+
+const PICS = [
+  { name: 'fish', shapes: [
+    rr(-50, 1040, 1700, 300), poly([[120,1040],[170,820],[230,1040]]), poly([[1330,1040],[1390,800],[1450,1040]]),
+    poly([[1090, 600], [1360, 400], [1300, 600], [1360, 800]]),
+    poly([[640, 380], [780, 230], [920, 390]]), poly([[640, 820], [760, 960], [880, 810]]),
+    ell(760, 600, 380, 250),
+    curve(760, 350, 690, 600, 760, 850), curve(960, 388, 900, 600, 960, 812),
+    circ(560, 530, 50), circ(570, 535, 22), curve(430, 680, 500, 750, 590, 690),
+    circ(300, 330, 42), circ(220, 230, 30), circ(330, 140, 22),
+  ] },
+  { name: 'house', shapes: [
+    rr(-50, 980, 1700, 300), poly([[720, 980], [880, 980], [1000, 1160], [600, 1160]]),
+    ...sun(1330, 190, 85), cloud(0, 0),
+    rr(990, 300, 100, 160), rr(450, 520, 700, 460),
+    poly([[400, 520], [800, 230], [1200, 520]]),
+    rr(720, 720, 160, 260),
+    rr(520, 600, 150, 150), line(595, 600, 595, 750), line(520, 675, 670, 675),
+    rr(930, 600, 150, 150), line(1005, 600, 1005, 750), line(930, 675, 1080, 675),
+  ] },
+  { name: 'balloons', shapes: [
+    star(180, 900, 80, 36), star(1430, 880, 80, 36), star(1450, 130, 60, 28),
+    ell(400, 430, 150, 190), ell(800, 380, 170, 210), ell(1200, 440, 150, 190),
+    poly([[400, 618], [372, 662], [428, 662]]), poly([[800, 586], [770, 634], [830, 634]]), poly([[1200, 628], [1172, 672], [1228, 672]]),
+    curve(400, 662, 420, 860, 800, 980), curve(800, 634, 800, 800, 800, 980), curve(1200, 672, 1180, 860, 800, 980),
+    curve(320, 380, 310, 320, 360, 280), curve(720, 330, 705, 260, 760, 215), curve(1130, 390, 1120, 330, 1165, 290),
+    rr(630, 980, 340, 170), rr(770, 980, 60, 170),
+  ] },
+  { name: 'cat', shapes: [
+    poly([[430, 430], [460, 130], [700, 340]]), poly([[520, 360], [490, 240], [610, 310]]),
+    poly([[1170, 430], [1140, 130], [900, 340]]), poly([[1080, 360], [1110, 240], [990, 310]]),
+    ell(800, 650, 430, 360),
+    ell(630, 590, 75, 95), ell(640, 600, 35, 50), ell(970, 590, 75, 95), ell(960, 600, 35, 50),
+    poly([[740, 700], [860, 700], [800, 770]]),
+    line(800, 770, 800, 820), curve(800, 820, 740, 890, 670, 830), curve(800, 820, 860, 890, 930, 830),
+    line(430, 690, 590, 715), line(420, 760, 590, 760), line(440, 830, 590, 805),
+    line(1170, 690, 1010, 715), line(1180, 760, 1010, 760), line(1160, 830, 1010, 805),
+  ] },
+  { name: 'flower', shapes: [
+    rr(-50, 1040, 1700, 300), cloud(-150, -60), ...sun(1400, 170, 75),
+    rr(765, 700, 70, 360), ell(700, 900, 100, 45, -0.4), ell(900, 830, 100, 45, 0.4),
+    ...Array.from({ length: 8 }, (_, k) => { const a = k * Math.PI / 4; return ell(800 + 215 * Math.cos(a), 500 + 215 * Math.sin(a), 105, 70, a); }),
+    circ(800, 500, 115), curve(745, 535, 800, 590, 855, 535), line(760, 465, 760, 467), line(840, 465, 840, 467),
+  ] },
+  { name: 'car', shapes: [
+    rr(-50, 980, 1700, 300), rr(150, 1080, 200, 40, 10), rr(700, 1080, 200, 40, 10), rr(1250, 1080, 200, 40, 10),
+    ...sun(1400, 160, 75), cloud(-120, 20),
+    poly([[480, 660], [620, 420], [1020, 420], [1160, 660]]),
+    rr(220, 640, 1160, 240, 60),
+    poly([[540, 640], [650, 470], [780, 470], [780, 640]]), poly([[820, 640], [820, 470], [990, 470], [1090, 640]]),
+    line(800, 660, 800, 870), line(740, 730, 775, 730),
+    circ(1310, 720, 38), rr(235, 700, 60, 80, 12),
+    circ(500, 880, 115), circ(500, 880, 50), circ(1100, 880, 115), circ(1100, 880, 50),
+  ] },
+];
+
+function drawLines(ctx, pic, scale = 1) {
+  ctx.save(); ctx.scale(scale, scale);
+  ctx.lineWidth = 16; ctx.lineJoin = 'round'; ctx.lineCap = 'round'; ctx.strokeStyle = '#3b2f2f'; ctx.fillStyle = '#000';
+  for (const s of pic.shapes) {
+    if (!s.open) { ctx.globalCompositeOperation = 'destination-out'; ctx.fill(s.path); }
+    ctx.globalCompositeOperation = 'source-over'; ctx.stroke(s.path);
+  }
+  ctx.restore();
+}
+
+let picIdx = 0, barrier = new Uint8Array(W * H);
+function loadPicture(i) {
+  picIdx = i; undoStack.length = 0;
+  cctx.clearRect(0, 0, W, H); lctx.clearRect(0, 0, W, H);
+  drawLines(lctx, PICS[i]);
+  const a = lctx.getImageData(0, 0, W, H).data;
+  for (let k = 0; k < W * H; k++) barrier[k] = a[k * 4 + 3] > 128 ? 1 : 0;
+}
+
+/* ---------- 声音 ---------- */
+let ac = null, muted = false;
+function audio() { if (!ac) { const A = window.AudioContext || window.webkitAudioContext; if (A) ac = new A(); } if (ac && ac.state === 'suspended') ac.resume(); return ac; }
+function tone(f, t = 0, d = .18, type = 'sine', v = .12) {
+  if (muted) return; const a = audio(); if (!a) return;
+  const o = a.createOscillator(), g = a.createGain(), t0 = a.currentTime + t;
+  o.type = type; o.frequency.value = f;
+  g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(v, t0 + .015); g.gain.exponentialRampToValueAtTime(.0001, t0 + d);
+  o.connect(g).connect(a.destination); o.start(t0); o.stop(t0 + d + .02);
+}
+const NOTES = [261.6, 293.7, 329.6, 392, 440, 523.3, 587.3, 659.3, 784, 880, 987.8, 1174.7];
+const sparkleSound = () => [0, 1, 2, 3].forEach(i => tone(NOTES[5 + i], i * .06, .25, 'triangle', .1));
+
+function sparkle(x, y) {
+  for (let i = 0; i < 8; i++) {
+    const s = document.createElement('div'); s.className = 'sp'; s.textContent = ['⭐', '✨', '💫', '🌟'][i % 4];
+    const a = Math.random() * 6.28, r = 60 + Math.random() * 70;
+    s.style.cssText = `left:${x}px;top:${y}px;--dx:${Math.cos(a) * r}px;--dy:${Math.sin(a) * r}px`;
+    document.body.appendChild(s); setTimeout(() => s.remove(), 800);
+  }
+}
+
+/* ---------- 界面 ---------- */
+const COLORS = ['#ff4d4d', '#ff9f1c', '#ffd93d', '#6bcf63', '#1fa97c', '#4dc8ff', '#3b6cff', '#a259ff', '#ff7ac8', '#ffc9a0', '#a86a3d', '#2b2b2b'];
+const SIZES = [16, 34, 64];
+let color = COLORS[0], tool = 'brush', sizeIdx = 1;
+
+const palEl = $('#pal'), toolsEl = $('#tools');
+COLORS.forEach((c, i) => {
+  const b = document.createElement('button'); b.className = 'sw' + (i === 0 ? ' on' : ''); b.style.background = c; b.setAttribute('aria-label', 'color ' + (i + 1));
+  b.onclick = () => { color = c; palEl.querySelectorAll('.sw').forEach(x => x.classList.toggle('on', x === b)); if (tool === 'erase') setTool('brush'); audio(); tone(NOTES[i], 0, .3, 'sine', .15); };
+  palEl.appendChild(b);
+});
+
+const TOOLS = [['brush', '🖍️'], ['fill', '🪣'], ['erase', '🧽'], ['size', ''], ['undo', '↩️'], ['pics', '🖼️'], ['sound', '🔊'], ['clear', '🗑️']];
+const toolBtn = {};
+TOOLS.forEach(([id, icon]) => {
+  const b = document.createElement('button'); b.className = 'tb'; b.id = id; b.innerHTML = icon; toolBtn[id] = b; toolsEl.appendChild(b);
+});
+function setTool(t) { tool = t; ['brush', 'fill', 'erase'].forEach(k => toolBtn[k].classList.toggle('on', k === t)); }
+function renderSize() { const d = [14, 24, 38][sizeIdx]; toolBtn.size.innerHTML = `<i style="width:${d / 84 * 100}%;height:${d / 84 * 100}%"></i>`; }
+setTool('brush'); renderSize();
+['brush', 'fill', 'erase'].forEach(k => toolBtn[k].onclick = () => { setTool(k); audio(); tone(k === 'brush' ? 440 : k === 'fill' ? 523 : 330, 0, .15, 'triangle'); });
+toolBtn.size.onclick = () => { sizeIdx = (sizeIdx + 1) % 3; renderSize(); audio(); tone(330 + sizeIdx * 130, 0, .15, 'triangle'); };
+toolBtn.undo.onclick = () => { audio(); undo(); };
+toolBtn.sound.onclick = () => { muted = !muted; toolBtn.sound.textContent = muted ? '🔇' : '🔊'; };
+toolBtn.pics.onclick = () => openPicker(true);
+$('#closep').onclick = () => openPicker(false);
+
+// 清空要长按，防止小朋友误触
+let holdT = null;
+const clearB = toolBtn.clear;
+clearB.addEventListener('pointerdown', e => { e.preventDefault(); clearB.classList.add('holding'); holdT = setTimeout(() => { clearB.classList.remove('holding'); pushUndo(); cctx.clearRect(0, 0, W, H); tone(196, 0, .35, 'sawtooth', .08); }, 900); });
+['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => clearB.addEventListener(ev, () => { clearTimeout(holdT); clearB.classList.remove('holding'); }));
+
+// 图片选择
+const picker = $('#picker');
+PICS.forEach((pic, i) => {
+  const b = document.createElement('button'), c = document.createElement('canvas'); c.width = 480; c.height = 360;
+  const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, 480, 360);
+  const off = document.createElement('canvas'); off.width = 480; off.height = 360; drawLines(off.getContext('2d'), pic, 0.3);
+  x.drawImage(off, 0, 0); b.appendChild(c);
+  b.onclick = () => { loadPicture(i); openPicker(false); sparkleSound(); };
+  picker.appendChild(b);
+});
+function openPicker(show) { picker.classList.toggle('show', show); $('#closep').hidden = !show; }
+
+/* ---------- 撤销 ---------- */
+const undoStack = [];
+function pushUndo() { undoStack.push(cctx.getImageData(0, 0, W, H)); if (undoStack.length > 6) undoStack.shift(); }
+function undo() { const s = undoStack.pop(); if (s) { cctx.putImageData(s, 0, 0); tone(247, 0, .2, 'triangle'); } }
+
+/* ---------- 点一下填色 ---------- */
+function hex32(h) { const n = parseInt(h.slice(1), 16); return ((255 << 24) | ((n & 255) << 16) | (((n >> 8) & 255) << 8) | (n >> 16)) >>> 0; }
+function fillAt(x, y) {
+  x = Math.max(0, Math.min(W - 1, Math.round(x))); y = Math.max(0, Math.min(H - 1, Math.round(y)));
+  let sx = x, sy = y;
+  if (barrier[y * W + x]) {           // 点到线上，就找附近的格子
+    let ok = false;
+    for (let r = 2; r <= 26 && !ok; r += 2)
+      for (const [dx, dy] of [[r, 0], [-r, 0], [0, r], [0, -r], [r, r], [-r, r], [r, -r], [-r, -r]]) {
+        const nx = x + dx, ny = y + dy;
+        if (nx >= 0 && ny >= 0 && nx < W && ny < H && !barrier[ny * W + nx]) { sx = nx; sy = ny; ok = true; break; }
+      }
+    if (!ok) return false;
+  }
+  const img = cctx.getImageData(0, 0, W, H), d = new Uint32Array(img.data.buffer), col = hex32(color);
+  const seen = new Uint8Array(W * H), stack = [sx, sy];
+  while (stack.length) {
+    const yy = stack.pop(), xx = stack.pop(), row = yy * W;
+    if (barrier[row + xx] || seen[row + xx]) continue;
+    let xl = xx, xr = xx;
+    while (xl > 0 && !barrier[row + xl - 1] && !seen[row + xl - 1]) xl--;
+    while (xr < W - 1 && !barrier[row + xr + 1] && !seen[row + xr + 1]) xr++;
+    for (let k = xl; k <= xr; k++) { seen[row + k] = 1; d[row + k] = col; }
+    for (const ny of [yy - 1, yy + 1]) {
+      if (ny < 0 || ny >= H) continue;
+      let inSpan = false;
+      for (let k = xl; k <= xr; k++) {
+        const j = ny * W + k, ok = !barrier[j] && !seen[j];
+        if (ok && !inSpan) { stack.push(k, ny); inSpan = true; } else if (!ok) inSpan = false;
+      }
+    }
+  }
+  cctx.putImageData(img, 0, 0);
+  return true;
+}
+
+/* ---------- 画笔（手指 / Apple Pencil）---------- */
+let rect = null, drawing = null, lastPen = -1e9, penSeen = false;
+function fit() {
+  const box = $('#stagebox').getBoundingClientRect(), s = Math.min(box.width / W, box.height / H);
+  stage.style.width = Math.floor(W * s) + 'px'; stage.style.height = Math.floor(H * s) + 'px';
+  rect = stage.getBoundingClientRect();
+}
+addEventListener('resize', fit); addEventListener('orientationchange', () => setTimeout(fit, 200));
+new ResizeObserver(fit).observe($('#stagebox'));
+
+const pt = e => ({ x: (e.clientX - rect.left) * W / rect.width, y: (e.clientY - rect.top) * H / rect.height });
+function setBrush() {
+  cctx.lineCap = 'round'; cctx.lineJoin = 'round'; cctx.strokeStyle = color; cctx.fillStyle = color;
+  cctx.globalCompositeOperation = tool === 'erase' ? 'destination-out' : 'source-over';
+}
+function widthFor(e, type) {
+  const base = SIZES[sizeIdx] * (tool === 'erase' ? 1.4 : 1);
+  if (type !== 'pen') return base;
+  const p = e.pressure > 0 ? e.pressure : 0.5;   // Apple Pencil 压力：轻重影响粗细
+  return base * (0.4 + 1.2 * p);
+}
+function dot(p, w) { cctx.beginPath(); cctx.arc(p.x, p.y, w / 2, 0, Math.PI * 2); cctx.fill(); }
+function seg(a, b, w) { cctx.lineWidth = w; cctx.beginPath(); cctx.moveTo(a.x, a.y); cctx.lineTo(b.x, b.y); cctx.stroke(); }
+function endStroke() { if (drawing) { cctx.globalCompositeOperation = 'source-over'; drawing = null; } }
+function cancelStroke() { if (drawing) { const s = undoStack.pop(); if (s) cctx.putImageData(s, 0, 0); endStroke(); } }
+
+stage.addEventListener('pointerover', e => { if (e.pointerType === 'pen') { lastPen = performance.now(); penSeen = true; } });
+stage.addEventListener('pointerdown', e => {
+  audio();
+  const now = performance.now();
+  if (e.pointerType === 'pen') {
+    lastPen = now; penSeen = true;
+    if (drawing && drawing.type === 'touch') cancelStroke();      // 手掌先碰到屏幕：丢掉
+  } else if (penSeen && now - lastPen < 2500) return;              // 用笔时忽略手掌
+  if (drawing) return;                                             // 一次只画一个手指
+  e.preventDefault();
+  try { stage.setPointerCapture(e.pointerId); } catch (_) {}
+  const p = pt(e);
+  if (tool === 'fill') {
+    pushUndo();
+    if (fillAt(p.x, p.y)) { sparkle(e.clientX, e.clientY); sparkleSound(); } else { undoStack.pop(); tone(150, 0, .12, 'square', .05); }
+    return;
+  }
+  pushUndo(); setBrush();
+  const w = widthFor(e, e.pointerType);
+  dot(p, w); drawing = { id: e.pointerId, type: e.pointerType, last: p, w };
+});
+stage.addEventListener('pointermove', e => {
+  if (e.pointerType === 'pen') lastPen = performance.now();
+  if (!drawing || e.pointerId !== drawing.id) return;
+  e.preventDefault();
+  const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+  for (const ev of (evs.length ? evs : [e])) {
+    const p = pt(ev), target = widthFor(ev, drawing.type);
+    drawing.w = drawing.w * 0.6 + target * 0.4;
+    seg(drawing.last, p, drawing.w); drawing.last = p;
+  }
+});
+['pointerup', 'pointercancel', 'lostpointercapture'].forEach(ev => stage.addEventListener(ev, e => { if (drawing && e.pointerId === drawing.id) endStroke(); }));
+
+// 禁止缩放 / 长按菜单等
+['gesturestart', 'gesturechange', 'contextmenu', 'dblclick'].forEach(ev => document.addEventListener(ev, e => e.preventDefault()));
+document.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+
+fit(); loadPicture(0);
+</script>
+</body>
+</html>
